@@ -1,63 +1,90 @@
-if src[j] == '(':
-                          depth += 1
-                      elif src[j] == ')':
-                          depth -= 1
-                          if depth == 0:
-                              break
-                      j += 1
-                  if depth != 0:
-                      out.append(src[i:])
-                      break
-                  call_text = src[start:j + 1]
-                  out.append(src[i:start])
-                  if '"java/' in call_text or '"android/' in call_text:
-                      out.append(call_text)
-                  else:
-                      out.append('FindClass (env, "hev/htproxy/TProxyService")')
-                      count += 1
-                  i = j + 1
+name: Build UzVPN APK
 
-              if count == 0:
-                  print("XATO: FindClass qatori topilmadi!")
-                  sys.exit(1)
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
 
-              patched = "".join(out)
-              patched = re.sub(
-                  r'(\b(\w+)\s*=\s*\(\*env\)->FindClass\s*\(env,\s*"hev/htproxy/TProxyService"\)\s*;)',
-                  r'\1\n    if (!\2) { (*env)->ExceptionClear (env); return JNI_ERR; }',
-                  patched
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Arxivni ochish
+        run: |
+          rm -rf build_src && mkdir -p build_src
+          unzip -o UzVPN_Android.zip -d build_src
+          ROOT_FILE=$(find build_src -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
+          PROJECT_DIR=$(cd "$(dirname "$ROOT_FILE")" && pwd)
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Xray-core (libv2ray.aar) yuklab olish
+        run: |
+          mkdir -p "$PROJECT_DIR/app/libs"
+          curl -fSL -o "$PROJECT_DIR/app/libs/libv2ray.aar" \
+            https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar
+          unzip -t "$PROJECT_DIR/app/libs/libv2ray.aar" > /dev/null
+
+      - name: hev-socks5-tunnel (TUN -> SOCKS5) ni yig'ish
+        run: |
+          NDK_BIN=$(find "$ANDROID_HOME/ndk" -maxdepth 2 -name "ndk-build" 2>/dev/null | head -n 1 || true)
+          if [ -z "$NDK_BIN" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+            NDK_BIN="$ANDROID_HOME/ndk/26.3.11579264/ndk-build"
+          fi
+
+          rm -rf /tmp/hev-socks5-tunnel
+          git clone --recursive --depth=1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-socks5-tunnel
+
+          python3 - << 'PYEOF'
+          import glob, re
+          for p in glob.glob("/tmp/hev-socks5-tunnel/**/*jni*.c", recursive=True):
+              s = open(p).read()
+              s2, n = re.subn(
+                  r'FindClass\s*\(\s*env\s*,(?:[^()]|\([^()]*\))*\)',
+                  lambda m: m.group(0) if ('java/' in m.group(0) or 'android/' in m.group(0)) else 'FindClass (env, "hev/htproxy/TProxyService")',
+                  s
               )
-              open(path, "w", encoding="utf-8").write(patched)
-              print(f"Tuzatildi ({count} joy): {path}")
+              assert n > 0, "FindClass topilmadi"
+              s2 = re.sub(
+                  r'(\b(\w+)\s*=\s*\(\*env\)->FindClass\s*\(env,\s*"hev/htproxy/TProxyService"\)\s*;)',
+                  r'\1\n\tif (!\2) { (*env)->ExceptionClear (env); return JNI_ERR; }',
+                  s2
+              )
+              open(p, "w").write(s2)
+              print("Tuzatildi:", p)
           PYEOF
 
           mkdir -p "$PROJECT_DIR/app/src/main/jniLibs"
           cd /tmp/hev-socks5-tunnel
-          "$NDK_BIN" \
-            NDK_PROJECT_PATH=. \
-            APP_BUILD_SCRIPT=Android.mk \
+          "$NDK_BIN" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk \
             NDK_LIBS_OUT="$PROJECT_DIR/app/src/main/jniLibs" \
-            APP_ABI="arm64-v8a armeabi-v7a" \
-            APP_PLATFORM=android-24 \
-            PKGNAME="hev/htproxy" \
-            CLSNAME="TProxyService" \
+            APP_ABI="arm64-v8a armeabi-v7a" APP_PLATFORM=android-24 \
+            PKGNAME="hev/htproxy" CLSNAME="TProxyService" \
             APP_CFLAGS="-O3 -DPKGNAME=hev/htproxy -DCLSNAME=TProxyService" \
-            APP_LDFLAGS="-Wl,--build-id=none -Wl,-z,max-page-size=16384" \
-            -j$(nproc)
+            APP_LDFLAGS="-Wl,--build-id=none -Wl,-z,max-page-size=16384" -j$(nproc)
 
-          SO_FILE="$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so"
-          ls -lh "$SO_FILE"
-          strings "$SO_FILE" | grep -E "hev/htproxy/TProxyService|TProxyStartService"
-          strings "$SO_FILE" | grep -q "hev/htproxy/TProxyService"
-          strings "$SO_FILE" | grep -q "TProxyStartService"
+          SO="$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so"
+          strings "$SO" | grep -q "hev/htproxy/TProxyService"
+          strings "$SO" | grep -q "TProxyStartService"
 
       - name: Debug APK yig'ish
         run: |
           cd "$PROJECT_DIR"
           gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Tayyor APK ni yuklash
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: UzVPN-APK
           path: "**/app/build/outputs/apk/debug/app-debug.apk"
