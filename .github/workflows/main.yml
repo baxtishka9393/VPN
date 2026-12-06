@@ -13,16 +13,24 @@ jobs:
       - name: Kodni yuklab olish
         uses: actions/checkout@v4
 
-      - name: Loyiha papkasini aniqlash
+      - name: UzVPN_Android.zip ni ochish va strings.xml ni tuzatish
         run: |
-          ROOT_FILE=$(find . -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
-          if [ -z "$ROOT_FILE" ]; then
-            echo "XATO: settings.gradle.kts topilmadi! Avval loyiha fayllarini Code bo'limiga yuklang."
-            exit 1
-          fi
-          PROJECT_DIR=$(cd "$(dirname "$ROOT_FILE")" && pwd)
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Topilgan papka: $PROJECT_DIR"
+          rm -rf build_src
+          mkdir -p build_src
+          unzip -o UzVPN_Android.zip -d build_src
+
+          cat << 'EOF' > build_src/app/src/main/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">UzVPN</string>
+              <string name="subtitle_core">Xray • VLESS</string>
+              <string name="paste_config">Buferdan joylash (vless://)</string>
+              <string name="manual_config">Qo\'lda kiritish</string>
+              <string name="label_ping">Ping</string>
+              <string name="label_download">Yuklash ↓</string>
+              <string name="label_upload">Yuborish ↑</string>
+          </resources>
+          EOF
 
       - name: JDK 17 sozlash
         uses: actions/setup-java@v4
@@ -37,10 +45,10 @@ jobs:
 
       - name: Xray-core (libv2ray.aar) yuklab olish
         run: |
-          mkdir -p "$PROJECT_DIR/app/libs"
-          curl -fSL -o "$PROJECT_DIR/app/libs/libv2ray.aar" \
+          mkdir -p build_src/app/libs
+          curl -fSL -o build_src/app/libs/libv2ray.aar \
             https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar
-          unzip -t "$PROJECT_DIR/app/libs/libv2ray.aar" > /dev/null
+          unzip -t build_src/app/libs/libv2ray.aar > /dev/null
 
       - name: hev-socks5-tunnel (TUN -> SOCKS5) ni yig'ish
         run: |
@@ -60,12 +68,12 @@ jobs:
           fi
 
           git clone --recursive --depth=1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-socks5-tunnel
-          mkdir -p "$PROJECT_DIR/app/src/main/jniLibs"
+          mkdir -p "$GITHUB_WORKSPACE/build_src/app/src/main/jniLibs"
           cd /tmp/hev-socks5-tunnel
           "$NDK_BIN" \
             NDK_PROJECT_PATH=. \
             APP_BUILD_SCRIPT=Android.mk \
-            NDK_LIBS_OUT="$PROJECT_DIR/app/src/main/jniLibs" \
+            NDK_LIBS_OUT="$GITHUB_WORKSPACE/build_src/app/src/main/jniLibs" \
             APP_ABI="arm64-v8a armeabi-v7a" \
             APP_PLATFORM=android-24 \
             APP_CFLAGS="-O3 -DPKGNAME=hev/htproxy -DCLSNAME=TProxyService" \
@@ -74,11 +82,11 @@ jobs:
 
       - name: Debug APK yig'ish
         run: |
-          cd "$PROJECT_DIR"
+          cd build_src
           gradle assembleDebug --no-daemon --stacktrace
 
       - name: Tayyor APK ni yuklash
         uses: actions/upload-artifact@v4
         with:
           name: UzVPN-APK
-          path: "**/app/build/outputs/apk/debug/app-debug.apk"
+          path: build_src/app/build/outputs/apk/debug/app-debug.apk
