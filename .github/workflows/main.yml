@@ -1,0 +1,84 @@
+name: Build UzVPN APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Kodni yuklab olish
+        uses: actions/checkout@v4
+
+      - name: Loyiha papkasini aniqlash
+        run: |
+          ROOT_FILE=$(find . -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
+          if [ -z "$ROOT_FILE" ]; then
+            echo "XATO: settings.gradle.kts topilmadi! Avval loyiha fayllarini Code bo'limiga yuklang."
+            exit 1
+          fi
+          PROJECT_DIR=$(cd "$(dirname "$ROOT_FILE")" && pwd)
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Topilgan papka: $PROJECT_DIR"
+
+      - name: JDK 17 sozlash
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Gradle 8.7 sozlash
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Xray-core (libv2ray.aar) yuklab olish
+        run: |
+          mkdir -p "$PROJECT_DIR/app/libs"
+          curl -fSL -o "$PROJECT_DIR/app/libs/libv2ray.aar" \
+            https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar
+          unzip -t "$PROJECT_DIR/app/libs/libv2ray.aar" > /dev/null
+
+      - name: hev-socks5-tunnel (TUN -> SOCKS5) ni yig'ish
+        run: |
+          NDK_BIN=""
+          if [ -n "$ANDROID_NDK_LATEST_HOME" ] && [ -x "$ANDROID_NDK_LATEST_HOME/ndk-build" ]; then
+            NDK_BIN="$ANDROID_NDK_LATEST_HOME/ndk-build"
+          elif [ -n "$ANDROID_NDK_HOME" ] && [ -x "$ANDROID_NDK_HOME/ndk-build" ]; then
+            NDK_BIN="$ANDROID_NDK_HOME/ndk-build"
+          else
+            NDK_FOUND=$(find "$ANDROID_HOME/ndk" -maxdepth 2 -name "ndk-build" 2>/dev/null | head -n 1 || true)
+            if [ -n "$NDK_FOUND" ]; then
+              NDK_BIN="$NDK_FOUND"
+            else
+              yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+              NDK_BIN="$ANDROID_HOME/ndk/26.3.11579264/ndk-build"
+            fi
+          fi
+
+          git clone --recursive --depth=1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-socks5-tunnel
+          mkdir -p "$PROJECT_DIR/app/src/main/jniLibs"
+          cd /tmp/hev-socks5-tunnel
+          "$NDK_BIN" \
+            NDK_PROJECT_PATH=. \
+            APP_BUILD_SCRIPT=Android.mk \
+            NDK_LIBS_OUT="$PROJECT_DIR/app/src/main/jniLibs" \
+            APP_ABI="arm64-v8a armeabi-v7a" \
+            APP_PLATFORM=android-24 \
+            APP_CFLAGS="-O3 -DPKGNAME=hev/htproxy -DCLSNAME=TProxyService" \
+            APP_LDFLAGS="-Wl,--build-id=none" \
+            -j$(nproc)
+
+      - name: Debug APK yig'ish
+        run: |
+          cd "$PROJECT_DIR"
+          gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Tayyor APK ni yuklash
+        uses: actions/upload-artifact@v4
+        with:
+          name: UzVPN-APK
+          path: "**/app/build/outputs/apk/debug/app-debug.apk"
