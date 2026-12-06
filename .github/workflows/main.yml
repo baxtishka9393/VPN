@@ -25,6 +25,10 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
@@ -36,53 +40,25 @@ jobs:
             https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar
           unzip -t "$PROJECT_DIR/app/libs/libv2ray.aar" > /dev/null
 
-      - name: hev-socks5-tunnel (TUN -> SOCKS5) ni yig'ish
+      - name: Go tun2socks (libtun2socks.so) ni yig'ish
         run: |
-          NDK_BIN=$(find "$ANDROID_HOME/ndk" -maxdepth 2 -name "ndk-build" 2>/dev/null | head -n 1 || true)
-          if [ -z "$NDK_BIN" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
-            NDK_BIN="$ANDROID_HOME/ndk/26.3.11579264/ndk-build"
-          fi
+          cd "$PROJECT_DIR/tun2socks-src"
+          go get github.com/xjasonlyu/tun2socks/v2@latest
+          go mod tidy
+          mkdir -p "$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a" "$PROJECT_DIR/app/src/main/jniLibs/armeabi-v7a"
+          (CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildmode=pie -trimpath -ldflags="-s -w" \
+            -o "$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a/libtun2socks.so" .) || \
+          (CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" \
+            -o "$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a/libtun2socks.so" .)
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w" \
+            -o "$PROJECT_DIR/app/src/main/jniLibs/armeabi-v7a/libtun2socks.so" .
+          ls -lh "$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a/libtun2socks.so"
 
-          rm -rf /tmp/hev-socks5-tunnel
-          git clone --recursive --depth=1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-socks5-tunnel
-
-          python3 - << 'PYEOF'
-          import glob, re
-          for p in glob.glob("/tmp/hev-socks5-tunnel/**/*jni*.c", recursive=True):
-              s = open(p).read()
-              s2, n = re.subn(
-                  r'FindClass\s*\(\s*env\s*,(?:[^()]|\([^()]*\))*\)',
-                  lambda m: m.group(0) if ('java/' in m.group(0) or 'android/' in m.group(0)) else 'FindClass (env, "hev/htproxy/TProxyService")',
-                  s
-              )
-              assert n > 0, "FindClass topilmadi"
-              s2 = re.sub(
-                  r'(\b(\w+)\s*=\s*\(\*env\)->FindClass\s*\(env,\s*"hev/htproxy/TProxyService"\)\s*;)',
-                  r'\1\n\tif (!\2) { (*env)->ExceptionClear (env); return JNI_ERR; }',
-                  s2
-              )
-              open(p, "w").write(s2)
-              print("Tuzatildi:", p)
-          PYEOF
-
-          mkdir -p "$PROJECT_DIR/app/src/main/jniLibs"
-          cd /tmp/hev-socks5-tunnel
-          "$NDK_BIN" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk \
-            NDK_LIBS_OUT="$PROJECT_DIR/app/src/main/jniLibs" \
-            APP_ABI="arm64-v8a armeabi-v7a" APP_PLATFORM=android-24 \
-            PKGNAME="hev/htproxy" CLSNAME="TProxyService" \
-            APP_CFLAGS="-O3 -DPKGNAME=hev/htproxy -DCLSNAME=TProxyService" \
-            APP_LDFLAGS="-Wl,--build-id=none -Wl,-z,max-page-size=16384" -j$(nproc)
-
-          SO="$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so"
-          strings "$SO" | grep -q "hev/htproxy/TProxyService"
-          strings "$SO" | grep -q "TProxyStartService"
-
-      - name: Debug APK yig'ish
+      - name: Debug APK yig'ish va tekshirish
         run: |
           cd "$PROJECT_DIR"
           gradle assembleDebug --no-daemon --stacktrace
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep "lib/arm64-v8a/libtun2socks.so"
 
       - uses: actions/upload-artifact@v4
         with:
